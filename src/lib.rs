@@ -8,6 +8,7 @@ mod html;
 mod inline;
 #[cfg(kani)]
 mod proofs;
+mod table;
 mod width;
 
 pub use ast::*;

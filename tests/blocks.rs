@@ -62,8 +62,9 @@ fn heading_spans_cover_adornments() {
 #[test]
 fn short_underline_is_paragraph() {
     assert_eq!(out("Title\n===\n"), [r#"P["Title\n==="]"#]);
-    // Char count, not bytes: three CJK chars need only three adornment chars.
-    assert_eq!(out("見出し\n===\n"), [r#"H1["見出し"]"#]);
+    // Display width, as docutils counts: three wide chars take six columns.
+    assert_eq!(out("見出し\n===\n"), [r#"P["見出し\n==="]"#]);
+    assert_eq!(out("見出し\n======\n"), [r#"H1["見出し"]"#]);
     assert_eq!(
         out("日本語タイトル\n===\n"),
         [r#"P["日本語タイトル\n==="]"#]
@@ -76,9 +77,11 @@ fn title_detection_only_on_first_two_lines() {
         out("line one\nline two\n========\n"),
         [r#"P["line one\nline two\n========"]"#]
     );
+    // An underline of four or more characters makes a title even when it
+    // is shorter than the title; docutils only warns.
     assert_eq!(
         out("Title\n=====\nparagraph right after\n=====\n"),
-        [r#"H1["Title"]"#, r#"P["paragraph right after\n====="]"#]
+        [r#"H1["Title"]"#, r#"H1["paragraph right after"]"#]
     );
 }
 
@@ -143,17 +146,20 @@ fn literal_marker_without_block() {
     assert_eq!(out("Para::"), [r#"P["Para:"]"#]);
     assert_eq!(out("Para ::\n\nnext"), [r#"P["Para"]"#, r#"P["next"]"#]);
     assert!(out("::").is_empty());
-    // The lone marker produces nothing, so its quote is empty.
-    assert_eq!(out("x\n  ::"), [r#"P["x"]"#, "Q()"]);
+    // A line followed by a deeper line is a definition list term; the lone
+    // marker produces nothing, so the definition is empty.
+    assert_eq!(out("x\n  ::"), [r#"DL("x" => )"#]);
 }
 
 #[test]
 fn literal_block_extent() {
-    // No blank line before, and ended by a dedent without a blank line.
+    // No blank line before, and ended by a dedent without a blank line. A
+    // one-line paragraph would be a definition list term instead.
     assert_eq!(
-        out("x::\n  a\nb"),
-        [r#"P["x:"]"#, r#"LIT"  a""#, r#"P["b"]"#]
+        out("w\nx::\n  a\nb"),
+        [r#"P["w\nx:"]"#, r#"LIT"  a""#, r#"P["b"]"#]
     );
+    assert_eq!(out("x::\n  a\nb"), [r#"DL("x::" => P["a"])"#, r#"P["b"]"#]);
     let src = "x::\n\n   a\n\n  b\n\n\ny";
     let doc = parse_checked(src);
     assert_eq!(&src[doc.blocks[1].span.range()], "   a\n\n  b");
@@ -163,8 +169,13 @@ fn literal_block_extent() {
 #[test]
 fn block_quote_without_blank_lines() {
     assert_eq!(
+        out("para\nmore\n  quote\nback\n"),
+        [r#"P["para\nmore"]"#, r#"Q(P["quote"])"#, r#"P["back"]"#]
+    );
+    // After a single line, the deeper line makes a definition list.
+    assert_eq!(
         out("para\n  quote\nback\n"),
-        [r#"P["para"]"#, r#"Q(P["quote"])"#, r#"P["back"]"#]
+        [r#"DL("para" => P["quote"])"#, r#"P["back"]"#]
     );
 }
 
@@ -197,11 +208,11 @@ fn bullet_item_with_empty_first_line() {
 #[test]
 fn list_continuation_at_odd_indent() {
     // The item body is indented to the first line's text column (docutils
-    // `get_first_known_indented`). Deeper lines form a block quote here
-    // (docutils makes a definition list, which is out of scope).
+    // `get_first_known_indented`). A deeper line under the first line makes
+    // it a definition list term.
     assert_eq!(
         out("- item\n    deeper\n  back\n- next\n   odd\n"),
-        [r#"UL-(P["item"], Q(P["deeper"]), P["back"]; P["next"], Q(P["odd"]))"#]
+        [r#"UL-(DL("item" => P["deeper"]), P["back"]; DL("next" => P["odd"]))"#]
     );
     // A line shallower than the text column but deeper than the marker ends
     // the list and starts a block quote, as docutils does.
@@ -272,7 +283,8 @@ fn enumerator_followed_by_text_is_paragraph() {
         [r#"P["2026. was a year\nand more"]"#]
     );
     assert_eq!(out("1. Intro\n========\n"), [r#"H1["1. Intro"]"#]);
-    assert_eq!(out("1.\n"), [r#"P["1."]"#]);
+    // An enumerator alone on its line is an empty item.
+    assert_eq!(out("1.\n"), ["OL1()"]);
 }
 
 #[test]
@@ -347,9 +359,9 @@ fn comments() {
             r#"C"""#,
             r#"Q(P["quoted"])"#,
             r#"C"text""#,
-            r#"C"_target: http://x""#,
-            r#"C"[1] note""#,
-            r#"C"|s| image:: x""#,
+            r#"TGT[Some("target")->Some("http://x")]"#,
+            r#"FN[1](P["note"])"#,
+            r#"SUB[s]Dimage[Some("x")]{}(None)"#,
             r#"C"foo bar:: x""#,
             r#"C"-x:: y""#,
             r#"C"a::b""#,
@@ -396,4 +408,309 @@ fn japanese_text() {
         out("日本語の段落です。\n二行目。\n\n見出し\n======\n"),
         [r#"P["日本語の段落です。\n二行目。"]"#, r#"H1["見出し"]"#]
     );
+}
+
+// The expected structures below were checked against docutils 0.23
+// (`docutils --writer=pseudoxml`). Paragraph text keeps the indentation of
+// its continuation lines, because it is a slice of the source.
+
+#[test]
+fn definition_lists() {
+    assert_eq!(
+        out("term 1\n    Definition 1.\n\nterm 2\n    Definition 2, paragraph 1.\n\n    Definition 2, paragraph 2.\n"),
+        [r#"DL("term 1" => P["Definition 1."]; "term 2" => P["Definition 2, paragraph 1."], P["Definition 2, paragraph 2."])"#]
+    );
+    assert_eq!(
+        out("term : classifier one : classifier two\n    Definition\n"),
+        [r#"DL("term" : "classifier one" : "classifier two" => P["Definition"])"#]
+    );
+    // Markup after a classifier belongs to it.
+    assert_eq!(
+        out("*em* term : cls *x*\n    Def\n"),
+        [r#"DL(em"em" " term" : "cls " em"x" => P["Def"])"#]
+    );
+    assert_eq!(
+        out("term\n   def\ntext after\n"),
+        [r#"DL("term" => P["def"])"#, r#"P["text after"]"#]
+    );
+}
+
+#[test]
+fn field_lists() {
+    assert_eq!(
+        out(":Author: Me\n:Version: 1.0 of\n   2026\n:Empty:\n\n:Long: First line\n\n   Second para.\ntext\n"),
+        [
+            r#"FL("Author" => P["Me"]; "Version" => P["1.0 of\n   2026"]; "Empty" => ; "Long" => P["First line"], P["Second para."])"#,
+            r#"P["text"]"#
+        ]
+    );
+    assert_eq!(
+        out(":a\\: b: c\n:*em*: d\n"),
+        [r#"FL("a\\: b" => P["c"]; em"em" => P["d"])"#]
+    );
+    assert_eq!(
+        out("- :a: b\n  :c: d\n"),
+        [r#"UL-(FL("a" => P["b"]; "c" => P["d"]))"#]
+    );
+    // A role at the start of a line is not a field.
+    assert_eq!(out(":sub:`x` y\n"), [r#"P[role:sub"x" " y"]"#]);
+}
+
+#[test]
+fn option_lists() {
+    let src = "-a         Output all.\n-c arg     Output just arg.\n--long     Output all day long.\n\n--an-even-longer-option\n           The description can also start on the next line.\n\n-2, --two  This option has two variants.\n\n-f FILE, --file=FILE  These two options are synonyms.\n\n/V         A VMS/DOS-style option.\n";
+    assert_eq!(
+        out(src),
+        [concat!(
+            r#"OPT(-a => P["Output all."]; -c=arg => P["Output just arg."]; "#,
+            r#"--long => P["Output all day long."]; "#,
+            r#"--an-even-longer-option => P["The description can also start on the next line."]; "#,
+            r#"-2,--two => P["This option has two variants."]; "#,
+            r#"-f=FILE,--file=FILE => P["These two options are synonyms."]; "#,
+            r#"/V => P["A VMS/DOS-style option."])"#
+        )]
+    );
+    // Without a description the marker is text.
+    assert_eq!(out("-a b\nmore\n"), [r#"P["-a b\nmore"]"#]);
+    // A description that parses to nothing is still a description.
+    assert_eq!(out("-1  ::\n"), ["OPT(-1 => )"]);
+}
+
+#[test]
+fn line_blocks() {
+    assert_eq!(
+        out("| Lend us a couple of bucks to buy\n|    the Grid and a bit of\n| land.\n|\n| Another line\n  continued here\n"),
+        [r#"LB(0:"Lend us a couple of bucks to buy"; 3:"the Grid and a bit of"; 0:"land."; 0:; 0:"Another line\n  continued here")"#]
+    );
+    assert_eq!(out("| a\n\n| b\n"), [r#"LB(0:"a")"#, r#"LB(0:"b")"#]);
+}
+
+#[test]
+fn doctest_blocks() {
+    assert_eq!(
+        out(">>> print('hi')\nhi\n\nafter\n"),
+        [r#"DOC">>> print('hi')\nhi""#, r#"P["after"]"#]
+    );
+}
+
+#[test]
+fn quoted_literal_blocks() {
+    assert_eq!(
+        out("Para::\n\n> quoted\n> lines\n\nafter\n"),
+        [
+            r#"P["Para:"]"#,
+            r#"LIT"> quoted\n> lines""#,
+            r#"P["after"]"#
+        ]
+    );
+    // A line with another first character ends the block.
+    assert_eq!(
+        out("Para::\n\n> a\n* b\n"),
+        [r#"P["Para:"]"#, r#"LIT"> a""#, r#"UL*(P["b"])"#]
+    );
+}
+
+#[test]
+fn enumerated_list_styles() {
+    assert_eq!(
+        out("a. one\nb. two\n"),
+        [r#"OL1:LowerAlpha:Period(P["one"]; P["two"])"#]
+    );
+    assert_eq!(
+        out("i. one\nii. two\niii. three\n"),
+        [r#"OL1:LowerRoman:Period(P["one"]; P["two"]; P["three"])"#]
+    );
+    assert_eq!(
+        out("A) one\nB) two\n"),
+        [r#"OL1:UpperAlpha:RightParen(P["one"]; P["two"])"#]
+    );
+    assert_eq!(
+        out("(1) one\n(2) two\n"),
+        [r#"OL1:Arabic:Parens(P["one"]; P["two"])"#]
+    );
+    // `i` after `h` continues the alphabetic list.
+    assert_eq!(
+        out("h. one\ni. two\n"),
+        [r#"OL8:LowerAlpha:Period(P["one"]; P["two"])"#]
+    );
+    assert_eq!(out("1. one\na. two\n"), [r#"P["1. one\na. two"]"#]);
+}
+
+#[test]
+fn unicode_bullets() {
+    assert_eq!(
+        out("\u{2022} one\n\u{2022} two\n\n\u{2023} three\n\n\u{2043} four\n"),
+        [
+            r#"UL•(P["one"]; P["two"])"#,
+            r#"UL‣(P["three"])"#,
+            r#"UL⁃(P["four"])"#
+        ]
+    );
+}
+
+#[test]
+fn block_quote_attributions() {
+    assert_eq!(
+        out("Para\n\n    Quote text.\n\n    -- Sam Author\n\n    Next quote.\n"),
+        [
+            r#"P["Para"]"#,
+            r#"Q(P["Quote text."], ATTR["Sam Author"])"#,
+            r#"Q(P["Next quote."])"#
+        ]
+    );
+    assert_eq!(
+        out("x\n\n    Quote.\n\n    --- An Author,\n        continued\n"),
+        [
+            r#"P["x"]"#,
+            r#"Q(P["Quote."], ATTR["An Author,\n        continued"])"#
+        ]
+    );
+    assert_eq!(
+        out("x\n\n    Quote.\n\n    \u{2014} Author\n"),
+        [r#"P["x"]"#, r#"Q(P["Quote."], ATTR["Author"])"#]
+    );
+}
+
+#[test]
+fn grid_tables() {
+    let src = "\
++------------------------+------------+----------+----------+
+| Header row, column 1   | Header 2   | Header 3 | Header 4 |
+| (header rows optional) |            |          |          |
++========================+============+==========+==========+
+| body row 1, column 1   | column 2   | column 3 | column 4 |
++------------------------+------------+----------+----------+
+| body row 2             | Cells may span columns.          |
++------------------------+------------+---------------------+
+| body row 3             | Cells may  | - Table cells       |
++------------------------+ span rows. | - contain           |
+| body row 4             |            | - body elements.    |
++------------------------+------------+---------------------+
+";
+    assert_eq!(
+        out(src),
+        [concat!(
+            r#"T[24, 12, 10, 10]([{"Header row, column 1" / "(header rows optional)"} {"Header 2"} {"Header 3"} {"Header 4"}] || "#,
+            r#"[{"body row 1, column 1"} {"column 2"} {"column 3"} {"column 4"}]"#,
+            r#"[{"body row 2"} 1x3{"Cells may span columns."}]"#,
+            r#"[{"body row 3"} 2x1{"Cells may" / "span rows."} 2x2{"- Table cells" / "- contain" / "- body elements."}]"#,
+            r#"[{"body row 4"}])"#
+        )]
+    );
+    // Wide characters take two columns.
+    assert_eq!(
+        out("+--------+------+\n| 日本語 | abc  |\n+--------+------+\n| 表     | 二行 |\n|        | 目   |\n+--------+------+\n"),
+        [r#"T[8, 6]( || [{"日本語"} {"abc"}][{"表"} {"二行" / "目"}])"#]
+    );
+    assert_eq!(
+        out("+-------+\n| a     |\n|       |\n| b     |\n+-------+\n"),
+        [r#"T[7]( || [{"a" | "b"}])"#]
+    );
+    // A malformed table (docutils reports an error) stays text.
+    assert_eq!(
+        out("+-----+-----+\n| a   | b\n+-----+-----+\n"),
+        [r#"P["+-----+-----+\n| a   | b\n+-----+-----+"]"#]
+    );
+}
+
+#[test]
+fn simple_tables() {
+    let src = "\
+=====  =====  ======
+   Inputs     Output
+------------  ------
+  A      B    A or B
+=====  =====  ======
+False  False  False
+True   True   True
+=====  =====  ======
+";
+    assert_eq!(
+        out(src),
+        [concat!(
+            r#"T[5, 5, 6]([1x2{"Inputs"} {"Output"}][{"A"} {"B"} {"A or B"}] || "#,
+            r#"[{"False"} {"False"} {"False"}][{"True"} {"True"} {"True"}])"#
+        )]
+    );
+    // The last column grows to its longest line, as in docutils.
+    assert_eq!(
+        out("=====  =====\ncol 1  col 2\n=====  =====\n1      Row one.\n2      Row two,\n       second line.\n=====  =====\n"),
+        [concat!(
+            r#"T[5, 12]([{"col 1"} {"col 2"}] || "#,
+            r#"[{"1"} {"Row one."}][{"2"} {"Row two," / "second line."}])"#
+        )]
+    );
+    // The last column grows to fit its text.
+    assert_eq!(
+        out("==  ==\na   b long text here\nc   d\n==  ==\n"),
+        [r#"T[2, 16]( || [{"a"} {"b long text here"}][{"c"} {"d"}])"#]
+    );
+    // Text in a column margin is an error in docutils; it stays text.
+    assert_eq!(
+        out("===  ===\na  x b\n===  ===\n"),
+        [r#"P["===  ===\na  x b\n===  ==="]"#]
+    );
+}
+
+#[test]
+fn table_cell_spans_point_at_their_text() {
+    let src = "+---+-----+\n| a | bcd |\n| e |     |\n+---+-----+\n";
+    let doc = parse_checked(src);
+    let Block::Table(table) = &doc.blocks[0].node else {
+        panic!("expected a table");
+    };
+    let cells = &table.body[0].node.cells;
+    let line = &cells[1].node.paragraphs[0][0];
+    assert_eq!(&src[line.span.range()], "bcd");
+    // A cell over two lines covers the text of its neighbours too.
+    assert_eq!(&src[cells[0].span.range()], " a | bcd |\n| e ");
+}
+
+#[test]
+fn footnotes_and_citations() {
+    assert_eq!(
+        out(".. [1] Manual.\n.. [#] Auto.\n.. [#note] Named\n   auto, continued.\n.. [*] Symbol.\n.. [CIT2002] A citation.\n"),
+        [
+            r#"FN[1](P["Manual."])"#,
+            r#"FN[#](P["Auto."])"#,
+            r#"FN[#note](P["Named\n   auto, continued."])"#,
+            r#"FN[*](P["Symbol."])"#,
+            r#"CIT[CIT2002](P["A citation."])"#,
+        ]
+    );
+}
+
+#[test]
+fn hyperlink_targets() {
+    let src = ".. _Python: https://www.python.org/\n.. _`with: colon`: http://x\n.. _internal:\n.. __: http://anon\n__ http://anon2\n.. _multi: http://example.com/\n   long/path\n.. _indirect: Python_\n.. _spaced :  http://s\n";
+    assert_eq!(
+        out(src),
+        [
+            r#"TGT[Some("Python")->Some("https://www.python.org/")]"#,
+            r#"TGT[Some("with: colon")->Some("http://x")]"#,
+            r#"TGT[Some("internal")->None]"#,
+            r#"TGT[None->Some("http://anon")]"#,
+            r#"TGT[None->Some("http://anon2")]"#,
+            r#"TGT[Some("multi")->Some("http://example.com/\n   long/path")]"#,
+            r#"TGT[Some("indirect")->Some("Python_")]"#,
+            r#"TGT[Some("spaced")->Some("http://s")]"#,
+        ]
+    );
+}
+
+#[test]
+fn substitution_definitions() {
+    assert_eq!(
+        out(".. |name| replace:: replacement *text*\n.. |img| image:: a.png\n   :alt: alt\n.. |bad| not a directive\n"),
+        [
+            r#"SUB[name]Dreplace[Some("replacement *text*")]{}(None)"#,
+            r#"SUB[img]Dimage[Some("a.png")]{alt=Some("alt")}(None)"#,
+            r#"C"|bad| not a directive""#,
+        ]
+    );
+}
+
+#[test]
+fn directive_name_may_have_a_space_before_colons() {
+    assert_eq!(out(".. note :: text\n"), [r#"Dnote[Some("text")]{}(None)"#]);
 }

@@ -6,6 +6,7 @@
 //! bounded model checking of the full parser does not finish in CI time.
 //! Run with `cargo kani`.
 
+use crate::ast::{EnumDelimiter, EnumStyle};
 use crate::block::{column, enumerator, is_adornment, TAB_WIDTH};
 use crate::inline::{is_simple_name, split_reference};
 
@@ -27,26 +28,40 @@ fn as_str(bytes: &[u8]) -> &str {
 }
 
 #[kani::proof]
-#[kani::unwind(13)]
+#[kani::unwind(10)]
 fn enumerator_matches_its_grammar() {
-    let (bytes, len) = symbolic::<11>(b"09#. a");
+    let (bytes, len) = symbolic::<8>(b"09#.)(i ");
     let text = as_str(&bytes[..len]);
-    if let Some(e) = enumerator(text) {
+    if let Some(e) = enumerator(text, None) {
         let b = text.as_bytes();
-        assert!(e.len >= 2 && e.len < b.len());
-        assert!(b[e.len - 1] == b'.' && b[e.len] == b' ');
-        match e.value {
-            None => {
-                assert!(e.len == 2 && b[0] == b'#');
+        let open = b[0] == b'(';
+        assert!(e.len >= 2 + usize::from(open) && e.len <= b.len());
+        assert!(e.len == b.len() || b[e.len] == b' ');
+        let close = b[e.len - 1];
+        match e.delimiter {
+            EnumDelimiter::Parens => assert!(open && close == b')'),
+            EnumDelimiter::RightParen => assert!(!open && close == b')'),
+            EnumDelimiter::Period => assert!(!open && close == b'.'),
+        }
+        let seq = &b[usize::from(open)..e.len - 1];
+        match (e.value, e.style) {
+            (None, _) => {
+                assert!(seq == b"#");
             }
-            Some(v) => {
+            (Some(v), EnumStyle::Arabic) => {
                 let mut expected: u64 = 0;
-                for &d in &b[..e.len - 1] {
+                for &d in seq {
                     assert!(d.is_ascii_digit());
                     expected = expected * 10 + u64::from(d - b'0');
                 }
                 assert!(u64::from(v) == expected);
             }
+            (Some(v), EnumStyle::LowerRoman) => {
+                // Only `i` is a Roman digit in the alphabet: i, ii, iii.
+                assert!(seq.iter().all(|&c| c == b'i'));
+                assert!(v as usize == seq.len() && v <= 3);
+            }
+            _ => unreachable!(),
         }
     }
 }

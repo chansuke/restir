@@ -129,3 +129,61 @@ fn long_unclosed_markup_is_linear() {
     let doc = parse_checked(&src);
     assert_eq!(doc.blocks.len(), 1);
 }
+
+// The expected results below were checked against docutils 0.23.
+
+#[test]
+fn named_references() {
+    assert_eq!(
+        inl("See Python_ and anon__ and a_b_ here; not_this or snake_case_x."),
+        r#""See " ref"Python" " and " anon"anon" " and " ref"a_b" " here; not_this or snake_case_x.""#
+    );
+    assert_eq!(inl("rust\\_ x"), r#""rust\\_ x""#);
+}
+
+#[test]
+fn footnote_and_citation_references() {
+    assert_eq!(
+        inl("Text [1]_, [#]_, [#note]_, [*]_ and [CIT2002]_ and x[1]_ no."),
+        r##""Text " fn"1" ", " fn"#" ", " fn"#note" ", " fn"*" " and " cit"CIT2002" " and x[1]_ no.""##
+    );
+}
+
+#[test]
+fn substitution_references() {
+    assert_eq!(
+        inl("A |name| and |img|_ and |x|__ and |a b| and | x | no."),
+        r#""A " sub"name" " and " sub"img"_ " and " sub"x"__ " and " sub"a b" " and | x | no.""#
+    );
+}
+
+#[test]
+fn inline_targets() {
+    assert_eq!(
+        inl("An _`inline target` here."),
+        r#""An " tgt"inline target" " here.""#
+    );
+}
+
+#[test]
+fn standalone_links() {
+    assert_eq!(
+        inl("Go to https://example.com/path?q=1#frag. Or mail me@example.com, or ftp://x.org."),
+        r#""Go to " url"https://example.com/path?q=1#frag" ". Or mail " url"me@example.com" ", or " url"ftp://x.org" ".""#
+    );
+    // As in docutils, a URI-like word with an unknown scheme ends the search
+    // in the rest of its text.
+    assert_eq!(
+        inl("foo:bar then http://later.org"),
+        r#""foo:bar then http://later.org""#
+    );
+    assert_eq!(inl("(http://a.org)"), r#""(" url"http://a.org" ")""#);
+}
+
+#[test]
+fn role_suffixes() {
+    assert_eq!(
+        inl("`x`:sub: and `y`:sup:_ and :sub:`z`:sup: and `w`:title-reference:"),
+        r#"role:sub"x" " and `y`:sup:_ and :sub:`z`:sup: and " role:title-reference"w""#
+    );
+}
