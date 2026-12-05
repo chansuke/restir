@@ -242,11 +242,11 @@ impl<'r, 'a> GridParser<'r, 'a> {
             };
             self.rowseps.extend(rowseps);
             self.colseps.extend(colseps);
-            for col in left..right {
-                if self.done[col] != top {
+            for done in &mut self.done[left..right] {
+                if *done != top {
                     return None;
                 }
-                self.done[col] = bottom;
+                *done = bottom;
             }
             self.cells.push(GridCell {
                 top,
