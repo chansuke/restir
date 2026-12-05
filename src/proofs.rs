@@ -39,9 +39,15 @@ fn enumerator_matches_its_grammar() {
         assert!(e.len == b.len() || b[e.len] == b' ');
         let close = b[e.len - 1];
         match e.delimiter {
-            EnumDelimiter::Parens => assert!(open && close == b')'),
-            EnumDelimiter::RightParen => assert!(!open && close == b')'),
-            EnumDelimiter::Period => assert!(!open && close == b'.'),
+            EnumDelimiter::Parens => {
+                assert!(open && close == b')');
+            }
+            EnumDelimiter::RightParen => {
+                assert!(!open && close == b')');
+            }
+            EnumDelimiter::Period => {
+                assert!(!open && close == b'.');
+            }
         }
         let seq = &b[usize::from(open)..e.len - 1];
         match (e.value, e.style) {
