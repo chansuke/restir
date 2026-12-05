@@ -12,7 +12,7 @@ use common::check_document;
 use restir::{parse, render_html};
 
 const ALPHABET: &[char] = &[
-    ' ', '\n', '\t', '*', '`', ':', '_', '-', '=', '.', '#', '1', 'a', '\\', '<', '>', '」',
+    ' ', '\n', '\t', '*', '`', ':', '_', '-', '=', '.', '#', '1', 'a', '\\', '<', '>', '」', '|',
 ];
 
 #[test]
@@ -28,9 +28,14 @@ fn every_short_string_over_the_alphabet() {
     loop {
         src.clear();
         src.extend(digits.iter().map(|&d| ALPHABET[d]));
-        let doc = parse(&src);
-        check_document(&doc);
-        render_html(&doc);
+        let result = std::panic::catch_unwind(|| {
+            let doc = parse(&src);
+            check_document(&doc);
+            render_html(&doc);
+        });
+        if result.is_err() {
+            panic!("failed on {src:?}");
+        }
         checked += 1;
         if !next(&mut digits, max_len) {
             break;
